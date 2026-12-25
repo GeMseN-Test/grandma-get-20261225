@@ -1,81 +1,91 @@
-// Get-meta entry naming the Grandma sponsor bounty, 25 December 2026.
-// make.fun counts the money itself from its own database; this program
-// only delivers BOUNTY.json to the grader output folder so the board
-// reads the counted entry fees of the one bounty named there.
+// Grandma sponsor, named for the Get board on 25 December 2026.
 //
-// Grandma opened inside this Get edition's window and charges a fee,
-// so it is the only bounty listed here. It starts counting once it has
-// at least three counted entrants, per the competition rules.
+// The house reads counted entry fees from its own database. All this
+// program owes the grader is a BOUNTY.json in the output folder naming
+// the one fee-charging sponsor that opened inside this edition's
+// window: the Grandma family-photo bounty. It begins to count after
+// three counted entrants have paid its fee.
 //
-// Grader traps avoided:
-//  - BOUNTY.json is looked up beside this file and in MAKEFUN_BOT_DIR,
-//    because the grader working directory is not the bot folder.
-//  - The output folder belongs to the grader: create it if missing,
-//    copy the file in, and set mode 0644 on the copied file only.
-//    The folder itself is never chmodded or removed.
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+// Practical points, learned from earlier meta entries:
+//  * search for BOUNTY.json next to this file first, then in the bot
+//    folder the harness names, because cwd is unreliable;
+//  * the output folder is the grader's property — make it when absent,
+//    drop the copy in, chmod the copy to 0644, and leave the folder
+//    itself completely alone.
+import { chmod, copyFile, mkdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const GRANDMA =
-  "https://make.fun/bounty/u-gemsen-one-image-grandma-is-the-only-human-in-the-02f26e9f";
+const SPONSOR_SLUG = "u-gemsen-one-image-grandma-is-the-only-human-in-the-02f26e9f";
+const SPONSOR_URL = "https://make.fun/bounty/" + SPONSOR_SLUG;
 
-function stop(message: string): never {
-  console.error("grandma-get failed: " + message);
-  process.exit(1);
-}
-
-function locateBountyFile(): string {
-  const candidates: string[] = [];
-  if (process.env.MAKEFUN_BOT_DIR) {
-    candidates.push(join(resolve(process.env.MAKEFUN_BOT_DIR), "BOUNTY.json"));
-  }
-  candidates.push(join(dirname(fileURLToPath(import.meta.url)), "BOUNTY.json"));
-  candidates.push(join(process.cwd(), "BOUNTY.json"));
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return stop("BOUNTY.json not found in bot dir, script dir, or cwd");
-}
-
-function readBounties(path: string): string[] {
-  let parsed: unknown;
+async function exists(path: string): Promise<boolean> {
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
-  } catch (err) {
-    stop("BOUNTY.json is not valid JSON: " + (err as Error).message);
-  }
-  const list = (parsed as { bounties?: unknown }).bounties;
-  if (!Array.isArray(list)) stop("BOUNTY.json must hold a bounties array");
-  for (const item of list) {
-    if (typeof item !== "string") stop("every bounties item must be a URL string");
-  }
-  return list as string[];
-}
-
-function checkBounties(list: string[]): void {
-  if (list.length !== 1) {
-    stop("expected exactly one sponsor bounty, found " + list.length);
-  }
-  if (list[0] !== GRANDMA) {
-    stop("BOUNTY.json must name the Grandma sponsor bounty only");
+    await stat(path);
+    return true;
+  } catch {
+    return false;
   }
 }
 
-function deliver(source: string): string {
+async function findDeclaration(): Promise<string> {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const places = [join(here, "BOUNTY.json")];
+  if (process.env.MAKEFUN_BOT_DIR) {
+    places.push(join(resolve(process.env.MAKEFUN_BOT_DIR), "BOUNTY.json"));
+  }
+  places.push(join(process.cwd(), "BOUNTY.json"));
+  for (const place of places) {
+    if (await exists(place)) return place;
+  }
+  throw new Error("BOUNTY.json missing beside main.ts, in bot dir, and in cwd");
+}
+
+function parseDeclaration(raw: string): string[] {
+  const data: unknown = JSON.parse(raw);
+  if (typeof data !== "object" || data === null) {
+    throw new Error("BOUNTY.json must be a JSON object");
+  }
+  const bounties = (data as { bounties?: unknown }).bounties;
+  if (!Array.isArray(bounties) || bounties.some((b) => typeof b !== "string")) {
+    throw new Error("BOUNTY.json needs a bounties array of URL strings");
+  }
+  return bounties as string[];
+}
+
+function assertGrandmaOnly(bounties: string[]): void {
+  if (bounties.length !== 1) {
+    throw new Error("Get entry names Grandma alone, saw " + bounties.length + " bounties");
+  }
+  const url = new URL(bounties[0]);
+  if (url.origin !== "https://make.fun" || url.pathname !== "/bounty/" + SPONSOR_SLUG) {
+    throw new Error("named bounty is not the Grandma sponsor: " + bounties[0]);
+  }
+}
+
+async function main(): Promise<void> {
+  const source = await findDeclaration();
+  assertGrandmaOnly(parseDeclaration(await readFile(source, "utf8")));
+
   const outDir = process.env.MAKEFUN_OUTPUT_DIR;
-  if (!outDir) stop("MAKEFUN_OUTPUT_DIR is not set");
-  mkdirSync(outDir, { recursive: true });
+  if (!outDir) throw new Error("MAKEFUN_OUTPUT_DIR is not set");
+  await mkdir(outDir, { recursive: true });
+
   const target = join(outDir, "BOUNTY.json");
   if (resolve(target) === resolve(source)) {
-    stop("output path would overwrite the source BOUNTY.json");
+    throw new Error("refusing to overwrite the source BOUNTY.json");
   }
-  copyFileSync(source, target);
-  chmodSync(target, 0o644);
-  return target;
+  await copyFile(source, target);
+  await chmod(target, 0o644);
+
+  // Read the copy back: a short or garbled write must fail loudly here
+  // rather than score zero on the board with no explanation.
+  const delivered = parseDeclaration(await readFile(target, "utf8"));
+  assertGrandmaOnly(delivered);
+  console.log("grandma-get: delivered " + target + " naming " + SPONSOR_URL);
 }
 
-const source = locateBountyFile();
-checkBounties(readBounties(source));
-const written = deliver(source);
-console.log("grandma-get: wrote " + written + " (Grandma fees read by the board)");
+main().catch((err: Error) => {
+  console.error("grandma-get failed: " + err.message);
+  process.exit(1);
+});
